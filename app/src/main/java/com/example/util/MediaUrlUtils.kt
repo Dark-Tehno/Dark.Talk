@@ -84,9 +84,10 @@ object MediaUrlUtils {
         cal.add(Calendar.DAY_OF_YEAR, -1)
         val yesterday = dayKeyOf(cal.timeInMillis)
         val key = dayKeyOf(ms)
+        val isEng = runCatching { isEnglishLanguage(DarkTalkApplication.instance.preferencesManager.userLanguage) }.getOrDefault(false)
         return when (key) {
-            today -> "Today"
-            yesterday -> "Yesterday"
+            today -> if (isEng) "Today" else "Сегодня"
+            yesterday -> if (isEng) "Yesterday" else "Вчера"
             else -> fmt(ms, if (key.take(4) == today.take(4)) "d MMMM" else "d MMMM yyyy")
         }
     }
@@ -102,12 +103,21 @@ object MediaUrlUtils {
     }
 
     fun formatLastSeen(iso: String?): String {
-        val ms = parseIsoMillis(iso) ?: return "last seen recently"
+        val isEng = runCatching { isEnglishLanguage(DarkTalkApplication.instance.preferencesManager.userLanguage) }.getOrDefault(false)
+        val ms = parseIsoMillis(iso) ?: return if (isEng) "last seen recently" else "был(а) недавно"
         val label = formatDayLabel(iso)
-        return when (label) {
-            "Today" -> "last seen at ${fmt(ms, "HH:mm")}"
-            "Yesterday" -> "last seen yesterday at ${fmt(ms, "HH:mm")}"
-            else -> "last seen $label"
+        return if (isEng) {
+            when (label) {
+                "Today" -> "last seen at ${fmt(ms, "HH:mm")}"
+                "Yesterday" -> "last seen yesterday at ${fmt(ms, "HH:mm")}"
+                else -> "last seen $label"
+            }
+        } else {
+            when (label) {
+                "Сегодня" -> "был(а) сегодня в ${fmt(ms, "HH:mm")}"
+                "Вчера" -> "был(а) вчера в ${fmt(ms, "HH:mm")}"
+                else -> "был(а) $label"
+            }
         }
     }
 }

@@ -29,12 +29,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.example.DarkTalkApplication
 import com.example.data.model.Chat
 import com.example.data.model.User
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.util.LocalAppStrings
 import com.example.util.MediaUrlUtils
+import com.example.util.isEnglishLanguage
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -488,23 +490,24 @@ fun UserSearchResultRow(
 }
 
 private fun chatPreview(chat: Chat, currentUserId: Long, isGroup: Boolean): String {
-    val fallback = chat.description?.takeIf { it.isNotBlank() } ?: "No messages yet"
+    val isEng = runCatching { isEnglishLanguage(DarkTalkApplication.instance.preferencesManager.userLanguage) }.getOrDefault(false)
+    val fallback = chat.description?.takeIf { it.isNotBlank() } ?: (if (isEng) "No messages yet" else "Нет сообщений")
     val msg = chat.lastMessage ?: return fallback
     val prefix = when {
-        msg.sender?.id != null && msg.sender.id == currentUserId -> "You: "
+        msg.sender?.id != null && msg.sender.id == currentUserId -> if (isEng) "You: " else "Вы: "
         isGroup && msg.sender != null && msg.sender.username.isNotBlank() -> "${msg.sender.username}: "
         else -> ""
     }
     val attachment = msg.attachment
     return when {
-        msg.isDeleted -> "Message deleted"
-        msg.messageType == "voice_message" -> "${prefix}🎙 Voice message"
+        msg.isDeleted -> if (isEng) "Message deleted" else "Сообщение удалено"
+        msg.messageType == "voice_message" -> "${prefix}🎙 ${if (isEng) "Voice message" else "Голосовое сообщение"}"
         msg.messageType == "image" ||
                 attachment?.endsWith(".jpg", true) == true ||
                 attachment?.endsWith(".jpeg", true) == true ||
-                attachment?.endsWith(".png", true) == true -> "${prefix}📷 Photo"
-        msg.messageType == "video" -> "${prefix}🎞 Video"
-        !attachment.isNullOrBlank() -> "${prefix}📁 ${msg.attachmentName?.takeIf { it.isNotBlank() } ?: "File"}"
+                attachment?.endsWith(".png", true) == true -> "${prefix}📷 ${if (isEng) "Photo" else "Фото"}"
+        msg.messageType == "video" -> "${prefix}🎞 ${if (isEng) "Video" else "Видео"}"
+        !attachment.isNullOrBlank() -> "${prefix}📁 ${msg.attachmentName?.takeIf { it.isNotBlank() } ?: (if (isEng) "File" else "Файл")}"
         !msg.text.isNullOrBlank() -> "$prefix${msg.text}"
         else -> fallback
     }

@@ -44,3 +44,4 @@ replay_pid*
 local.properties
 .env
 debug.keystore
+google-services.json

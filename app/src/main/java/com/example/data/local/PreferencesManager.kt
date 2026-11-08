@@ -33,6 +33,8 @@ class PreferencesManager(context: Context) {
         private const val KEY_APP_FONT = "app_font"
         private const val KEY_CUSTOM_FONT_PATH = "custom_font_path"
         private const val KEY_CHAT_WALLPAPER_PREFIX = "chat_wallpaper_"
+        private const val KEY_PUSH_TOKEN_REGISTERED = "push_token_registered"
+        private const val KEY_ASKED_NOTIFICATION_PERMISSION = "asked_notification_permission"
         const val DEFAULT_THEME = "telegram"
     }
 
@@ -179,6 +181,16 @@ class PreferencesManager(context: Context) {
         Locale.setDefault(locale)
     }
 
+    /** FCM-токен, уже принятый сервером для текущего входа (сбрасывается при выходе). */
+    var pushTokenRegistered: String?
+        get() = prefs.getString(KEY_PUSH_TOKEN_REGISTERED, null)
+        set(value) = prefs.edit().putString(KEY_PUSH_TOKEN_REGISTERED, value).apply()
+
+    /** Системный запрос разрешения на уведомления (Android 13+) показываем один раз. */
+    var askedNotificationPermission: Boolean
+        get() = prefs.getBoolean(KEY_ASKED_NOTIFICATION_PERMISSION, false)
+        set(value) = prefs.edit().putBoolean(KEY_ASKED_NOTIFICATION_PERMISSION, value).apply()
+
     var twoFactorEnabled: Boolean
         get() = prefs.getBoolean(KEY_2FA_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_2FA_ENABLED, value).apply()
@@ -244,6 +256,7 @@ class PreferencesManager(context: Context) {
             .remove(KEY_USER_EMAIL)
             .remove(KEY_USER_AVATAR)
             .remove(KEY_2FA_ENABLED)
+            .remove(KEY_PUSH_TOKEN_REGISTERED)
             .apply()
         _isLoggedInFlow.value = false
         _userIdFlow.value = -1L

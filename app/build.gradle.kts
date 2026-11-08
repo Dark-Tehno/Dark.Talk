@@ -85,6 +85,7 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   // implementation(libs.androidx.datastore.preferences)
+  implementation(libs.androidx.lifecycle.process) // ProcessLifecycleOwner: приложение на экране или нет
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -94,6 +95,7 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.converter.moshi)
   implementation(libs.firebase.ai)
+  implementation(libs.firebase.messaging) // push-уведомления (FCM)
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
 

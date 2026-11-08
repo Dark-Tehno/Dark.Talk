@@ -715,6 +715,7 @@ fun NetworkTabContent(
     uiState: SettingsUiState,
     viewModel: SettingsViewModel
 ) {
+    val strings = LocalAppStrings.current
     var domainInput by remember(uiState.serverDomain) { mutableStateOf(uiState.serverDomain) }
     var deviceIdInput by remember(uiState.deviceId) { mutableStateOf(uiState.deviceId) }
     var useSslState by remember(uiState.useSsl) { mutableStateOf(uiState.useSsl) }
@@ -773,7 +774,7 @@ fun NetworkTabContent(
         }
 
         Text(
-            text = "Server Endpoint",
+            text = strings.serverConnectionTitle,
             style = MaterialTheme.typography.titleMedium.copy(
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary
@@ -793,7 +794,7 @@ fun NetworkTabContent(
                 domainInput = it
                 viewModel.updateServerDomain(it)
             },
-            label = "Server Domain",
+            label = strings.serverDomainLabel,
             placeholder = "vsp210.ru",
             leadingIcon = { Icon(Icons.Default.Dns, contentDescription = null, tint = CyanAccent) },
             testTag = "settings_domain_input"
@@ -830,7 +831,7 @@ fun NetworkTabContent(
                         )
                     )
                     Text(
-                        text = if (useSslState) "Encrypted TLS connections (recommended)" else "Unencrypted development only",
+                        text = strings.useSslLabel,
                         style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
                     )
                 }
@@ -862,7 +863,7 @@ fun NetworkTabContent(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Active Endpoints Preview",
+                    text = strings.networkTab,
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.Bold,
                         color = CyanAccent
@@ -895,7 +896,7 @@ fun NetworkTabContent(
 
         // Device ID
         Text(
-            text = "Device",
+            text = strings.deviceIdLabel,
             style = MaterialTheme.typography.titleMedium.copy(
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary
@@ -910,7 +911,7 @@ fun NetworkTabContent(
                 deviceIdInput = it
                 viewModel.updateDeviceId(it)
             },
-            label = "Device ID",
+            label = strings.deviceIdLabel,
             placeholder = "android-client-id",
             leadingIcon = { Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = CyanAccent) },
             testTag = "settings_device_id_input"

@@ -42,6 +42,13 @@ interface DarkTalkApi {
     @POST("account/api/auth/logout/")
     suspend fun logout(@Body request: LogoutRequest): Response<Unit>
 
+    // Push-уведомления (FCM): привязать токен к текущему устройству
+    @POST("account/api/devices/push-token/")
+    suspend fun registerPushToken(@Body request: PushTokenRequest): Response<Unit>
+
+    @DELETE("account/api/devices/push-token/")
+    suspend fun unregisterPushToken(): Response<Unit>
+
     @GET("account/api/profile/")
     suspend fun getProfile(): Response<ProfileResponse>
 

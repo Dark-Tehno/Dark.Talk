@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -18,7 +20,9 @@ import com.example.R
 import com.example.util.isEnglishLanguage
 
 object CallNotifications {
-    const val CHANNEL_INCOMING = "calls_incoming"
+    // v2: у канала calls_incoming звука не было, а настройки канала после создания не меняются
+    const val CHANNEL_INCOMING = "calls_incoming_v2"
+    private const val CHANNEL_INCOMING_OLD = "calls_incoming"
     const val CHANNEL_ONGOING = "calls_ongoing"
     const val RING_TIMEOUT_MS = 60_000L
     const val ID_INCOMING = 4101
@@ -32,10 +36,19 @@ object CallNotifications {
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.deleteNotificationChannel(CHANNEL_INCOMING_OLD)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_INCOMING, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
-                setSound(null, null) // звук проигрывает CallSounds
-                enableVibration(false)
+                // Рингтон звонит само уведомление (работает и когда приложение убито, и на заблокированном экране)
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 800, 800)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
         )
@@ -69,6 +82,14 @@ object CallNotifications {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
+    /** Звонит ли само уведомление (тогда CallSounds не нужен, чтобы не было двойного рингтона). */
+    fun notificationRings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !canNotify(context)) return false
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = nm.getNotificationChannel(CHANNEL_INCOMING) ?: return false
+        return channel.importance >= NotificationManager.IMPORTANCE_DEFAULT && channel.sound != null
+    }
+
     fun showIncoming(context: Context, state: CallUiState, language: String) {
         if (!canNotify(context)) return
         val en = isEnglishLanguage(language)
@@ -100,6 +121,7 @@ object CallNotifications {
             )
             .setTimeoutAfter(RING_TIMEOUT_MS)
             .build()
+            .apply { flags = flags or Notification.FLAG_INSISTENT } // звонит, пока не ответили/не сбросили
         runCatching { NotificationManagerCompat.from(context).notify(ID_INCOMING, notification) }
     }
 

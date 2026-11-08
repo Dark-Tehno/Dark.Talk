@@ -87,6 +87,11 @@ data class LogoutRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class PushTokenRequest(
+    @Json(name = "fcm_token") val fcmToken: String
+)
+
+@JsonClass(generateAdapter = true)
 data class ProfileResponse(
     @Json(name = "status") val status: String? = null,
     @Json(name = "user") val user: User

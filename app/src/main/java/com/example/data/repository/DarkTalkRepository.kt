@@ -224,6 +224,35 @@ class DarkTalkRepository(
         }
     }
 
+    /** Привязывает FCM-токен к этому устройству на сервере (без повторной отправки того же токена). */
+    suspend fun registerPushToken(token: String): Boolean {
+        if (!preferencesManager.isLoggedIn) return false
+        if (preferencesManager.pushTokenRegistered == token) return true
+        return try {
+            val response = api.registerPushToken(PushTokenRequest(token))
+            if (response.isSuccessful) preferencesManager.pushTokenRegistered = token
+            response.isSuccessful
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** Аватарка отправителя из локальной базы (без сети). */
+    suspend fun cachedAvatarUrl(userId: Long): String? =
+        database.userDao().getUserByIdSync(userId)?.avatar?.takeIf { it.isNotBlank() }
+            ?: database.messageDao().getLatestAvatarForSender(userId)
+
+    /** Для уведомления: сообщение из локальной базы, а если его там нет, с сервера (заодно кладётся в кэш). */
+    suspend fun fetchMessageForNotification(chatId: Long, messageId: Long): Message? {
+        database.messageDao().getMessageByIdSync(messageId)?.let { return it.toDomain() }
+        val page = (getMessages(chatId, limit = 20) as? Resource.Success)?.data ?: return null
+        return page.messages.firstOrNull { it.id == messageId }
+    }
+
+    fun registerPushTokenAsync(token: String) {
+        ioScope.launch { registerPushToken(token) }
+    }
+
     suspend fun pingServer(): Resource<PingResponse> {
         return try {
             val response = api.ping()

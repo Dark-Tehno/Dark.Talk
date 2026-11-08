@@ -14,6 +14,12 @@ import com.example.data.local.db.AppDatabase
 import com.example.data.network.DarkTalkWebSocketManager
 import com.example.data.network.NetworkClient
 import com.example.data.repository.DarkTalkRepository
+import com.example.push.MessageNotifications
+import com.example.push.PushRegistrar
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class DarkTalkApplication : Application(), ImageLoaderFactory {
 
@@ -55,6 +61,7 @@ class DarkTalkApplication : Application(), ImageLoaderFactory {
         )
 
         CallNotifications.ensureChannels(this)
+        MessageNotifications.ensureChannel(this, preferencesManager.userLanguage)
         callManager = CallManager(
             context = this,
             repository = repository,
@@ -72,6 +79,13 @@ class DarkTalkApplication : Application(), ImageLoaderFactory {
         // If user is already logged in, connect to global chats stream
         if (preferencesManager.isLoggedIn) {
             webSocketManager.connectChatsStream()
+        }
+
+        // Push-уведомления: при каждом входе (и при запуске уже вошедшего) отдаём серверу FCM-токен устройства.
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+            preferencesManager.isLoggedInFlow.collect { loggedIn ->
+                if (loggedIn) PushRegistrar.sync(this@DarkTalkApplication)
+            }
         }
     }
 

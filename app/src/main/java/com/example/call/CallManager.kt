@@ -137,6 +137,9 @@ class CallManager(
     private var pingJob: Job? = null
     private var lostSocketInCall = false
     private var savedAudioMode: Int? = null
+    /** Звонок, экран которого поднят по push; полные данные придут из сокета (call_incoming), тогда ставим их. */
+    private var pushIncomingCallId: String? = null
+    private var pushRingJob: Job? = null
 
     private val myId: Long get() = prefs.userId
 
@@ -159,6 +162,14 @@ class CallManager(
         data object SocketLost : Cmd
         data object SocketBack : Cmd
         data object ClearEnded : Cmd
+        /** Push (FCM) о входящем звонке: сокет мог ещё не подключиться, поднимаем экран звонка сразу. */
+        data class PushIncoming(
+            val callId: String, val chatId: Long, val caller: CallPeer, val video: Boolean,
+            val group: Boolean, val chatTitle: String, val ringMs: Long
+        ) : Cmd
+        /** Push «звонок закончился» (звонивший сбросил / не ответили), а сокета нет. */
+        data class PushEnded(val callId: String) : Cmd
+        data class PushRingExpired(val callId: String) : Cmd
     }
 
     init {
@@ -213,6 +224,14 @@ class CallManager(
             applyGroupState(chatId, r.active, r.callId, r.media, r.participants, r.maxParticipants)
         }
     }
+
+    /** Вызывается из FCM-сервиса (любой поток). */
+    fun onPushIncoming(
+        callId: String, chatId: Long, caller: CallPeer, video: Boolean,
+        group: Boolean, chatTitle: String, ringMs: Long
+    ) { inbox.trySend(Cmd.PushIncoming(callId, chatId, caller, video, group, chatTitle, ringMs)) }
+
+    fun onPushEnded(callId: String) { inbox.trySend(Cmd.PushEnded(callId)) }
 
     fun accept() { inbox.trySend(Cmd.Accept) }
     fun reject() { inbox.trySend(Cmd.Reject) }
@@ -292,6 +311,41 @@ class CallManager(
                 }
             }
             Cmd.ClearEnded -> if (_state.value.phase == CallPhase.ENDED) _state.value = CallUiState()
+            is Cmd.PushIncoming -> onPushIncoming(cmd)
+            is Cmd.PushEnded -> {
+                val s = _state.value
+                if (s.phase == CallPhase.INCOMING && s.callId == cmd.callId) finishLocally("cancelled")
+            }
+            is Cmd.PushRingExpired -> {
+                val s = _state.value
+                if (s.phase == CallPhase.INCOMING && s.callId == cmd.callId) finishLocally("timeout")
+            }
+        }
+    }
+
+    private fun onPushIncoming(cmd: Cmd.PushIncoming) {
+        if (_state.value.phase == CallPhase.ENDED) _state.value = CallUiState()
+        if (_state.value.phase != CallPhase.IDLE) return // уже звонит (пришло по сокету) или мы заняты
+        known[cmd.caller.id] = cmd.caller
+        isCaller = false
+        pushIncomingCallId = cmd.callId
+        _state.value = CallUiState(
+            phase = CallPhase.INCOMING,
+            callId = cmd.callId,
+            chatId = cmd.chatId,
+            peer = cmd.caller,
+            isIncoming = true,
+            isVideoCall = cmd.video,
+            isGroup = cmd.group,
+            chatTitle = cmd.chatTitle
+        )
+        if (!CallNotifications.notificationRings(context)) sounds.startRingtone()
+        CallNotifications.showIncoming(context, _state.value, prefs.userLanguage)
+        // Если сервер так и не подтвердит звонок (он уже отменён), не звоним вечно.
+        pushRingJob?.cancel()
+        pushRingJob = scope.launch {
+            delay(cmd.ringMs)
+            inbox.trySend(Cmd.PushRingExpired(cmd.callId))
         }
     }
 
@@ -557,7 +611,14 @@ class CallManager(
 
             "call_incoming" -> {
                 val callId = e.callId ?: return
-                if (callId == s.callId) return // дубликат события
+                // Экран уже поднят по push: берём полные данные с сервера (аватар, участники), не перезапуская рингтон.
+                val fromPush = callId == pushIncomingCallId && callId == s.callId && s.phase == CallPhase.INCOMING
+                if (callId == s.callId && !fromPush) return // дубликат события
+                if (fromPush) {
+                    pushIncomingCallId = null
+                    pushRingJob?.cancel()
+                    _state.value = CallUiState()
+                }
                 if (s.phase == CallPhase.ENDED) _state.value = CallUiState()
                 val group = e.json.optBoolean("group", false)
                 if (_state.value.phase != CallPhase.IDLE) {
@@ -595,7 +656,7 @@ class CallManager(
                         isVideoCall = e.json.optString("media") == "video"
                     )
                 }
-                sounds.startRingtone()
+                if (!fromPush && !CallNotifications.notificationRings(context)) sounds.startRingtone()
                 CallNotifications.showIncoming(context, _state.value, prefs.userLanguage)
             }
 
@@ -1156,6 +1217,8 @@ class CallManager(
         val before = _state.value
         disconnectWatchdog?.cancel()
         pingJob?.cancel()
+        pushRingJob?.cancel()
+        pushIncomingCallId = null
         lostSocketInCall = false
         sounds.stopAll()
         CallNotifications.cancelIncoming(context)

@@ -14,6 +14,13 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY id ASC")
     suspend fun getMessagesForChatSync(chatId: Long): List<MessageEntity>
 
+    @Query("SELECT * FROM messages WHERE id = :messageId LIMIT 1")
+    suspend fun getMessageByIdSync(messageId: Long): MessageEntity?
+
+    /** Последняя известная аватарка отправителя (то же значение, что показывает интерфейс, значит она есть в кэше Coil). */
+    @Query("SELECT senderAvatar FROM messages WHERE senderId = :senderId AND senderAvatar IS NOT NULL AND senderAvatar != '' ORDER BY id DESC LIMIT 1")
+    suspend fun getLatestAvatarForSender(senderId: Long): String?
+
     @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY id DESC LIMIT 1")
     suspend fun getLatestMessageForChatSync(chatId: Long): MessageEntity?
 

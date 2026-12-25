@@ -3,6 +3,8 @@ package com.example.data.local.db
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.example.data.model.Bot
+import com.example.data.model.BotMessageRead
 import com.example.data.model.Message
 import com.example.data.model.MessageReaction
 import com.example.data.model.User
@@ -29,7 +31,16 @@ data class MessageEntity(
     val clientMessageId: String?,
     val isRead: Boolean,
     val reactionsRaw: String? = null,
-    val replyDeleted: Boolean = false
+    val replyDeleted: Boolean = false,
+    // Автор-бот (у таких сообщений senderId == null)
+    val senderBotPk: Long? = null,
+    val senderBotId: String? = null,
+    val senderBotName: String? = null,
+    val senderBotAvatar: String? = null,
+    val senderBotDescription: String? = null,
+    val senderBotWebAppUrl: String? = null,
+    /** Хотя бы один бот прочитал сообщение. */
+    val isBotRead: Boolean = false
 ) {
     fun toDomain(): Message {
         val parsedReactions = reactionsRaw?.split(";")?.filter { it.isNotBlank() }?.mapNotNull { item ->
@@ -47,6 +58,16 @@ data class MessageEntity(
             sender = senderId?.let {
                 User(id = it, username = senderUsername ?: "user", avatar = senderAvatar)
             },
+            senderBot = senderBotPk?.let {
+                Bot(
+                    id = it,
+                    botId = senderBotId.orEmpty(),
+                    name = senderBotName.orEmpty(),
+                    description = senderBotDescription,
+                    avatar = senderBotAvatar,
+                    webAppUrl = senderBotWebAppUrl
+                )
+            },
             replyTo = replyTo,
             replyDeleted = replyDeleted,
             messageType = messageType,
@@ -59,6 +80,7 @@ data class MessageEntity(
             createdAt = createdAt,
             clientMessageId = clientMessageId,
             readBy = if (isRead) listOf(1L) else emptyList(),
+            botReadBy = if (isBotRead) listOf(BotMessageRead(botId = senderBotPk ?: 0L)) else null,
             reactions = parsedReactions
         )
     }
@@ -87,7 +109,14 @@ data class MessageEntity(
                 createdAt = message.createdAt,
                 clientMessageId = message.clientMessageId,
                 isRead = message.readBy.isNotEmpty(),
-                reactionsRaw = reactionsString
+                reactionsRaw = reactionsString,
+                senderBotPk = message.senderBot?.id,
+                senderBotId = message.senderBot?.botId,
+                senderBotName = message.senderBot?.name,
+                senderBotAvatar = message.senderBot?.avatar,
+                senderBotDescription = message.senderBot?.description,
+                senderBotWebAppUrl = message.senderBot?.webAppUrl,
+                isBotRead = !message.botReadBy.isNullOrEmpty()
             )
         }
     }

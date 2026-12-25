@@ -29,6 +29,9 @@ interface ChatDao {
     @Query("DELETE FROM chats WHERE id NOT IN (:validChatIds)")
     suspend fun deleteChatsNotIn(validChatIds: List<Long>)
 
+    @Query("DELETE FROM chats WHERE chatType = 'bot'")
+    suspend fun deleteBotChats()
+
     @Query("DELETE FROM chats")
     suspend fun clearChats()
 }

@@ -35,6 +35,7 @@ class PreferencesManager(context: Context) {
         private const val KEY_CHAT_WALLPAPER_PREFIX = "chat_wallpaper_"
         private const val KEY_PUSH_TOKEN_REGISTERED = "push_token_registered"
         private const val KEY_ASKED_NOTIFICATION_PERMISSION = "asked_notification_permission"
+        private const val KEY_BOT_ACCESS = "bot_access_allowed"
         const val DEFAULT_THEME = "telegram"
     }
 
@@ -56,6 +57,21 @@ class PreferencesManager(context: Context) {
 
     private val _userIdFlow = MutableStateFlow(prefs.getLong(KEY_USER_ID, -1L))
     val userIdFlow: StateFlow<Long> = _userIdFlow
+
+    /**
+     * Есть ли у аккаунта доступ к ботам (GET chat/api/bots/ -> 200, 403 -> нет).
+     * Последнее известное значение хранится на диске, чтобы бот-чаты не мигали при старте,
+     * пока идёт повторная проверка. При выходе из аккаунта сбрасывается.
+     */
+    private val _botAccessFlow = MutableStateFlow(prefs.getBoolean(KEY_BOT_ACCESS, false))
+    val botAccessFlow: StateFlow<Boolean> = _botAccessFlow
+
+    var botAccessAllowed: Boolean
+        get() = _botAccessFlow.value
+        set(value) {
+            prefs.edit().putBoolean(KEY_BOT_ACCESS, value).apply()
+            _botAccessFlow.value = value
+        }
 
     var serverDomain: String
         get() {
@@ -257,7 +273,9 @@ class PreferencesManager(context: Context) {
             .remove(KEY_USER_AVATAR)
             .remove(KEY_2FA_ENABLED)
             .remove(KEY_PUSH_TOKEN_REGISTERED)
+            .remove(KEY_BOT_ACCESS)
             .apply()
+        _botAccessFlow.value = false
         _isLoggedInFlow.value = false
         _userIdFlow.value = -1L
     }

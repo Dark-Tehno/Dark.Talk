@@ -20,12 +20,15 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -40,6 +43,9 @@ sealed class Resource<out T> {
     data object Loading : Resource<Nothing>()
 }
 
+/** Результат поиска: пользователи и (если у аккаунта есть доступ к ботам) боты. */
+data class UserSearchResult(val users: List<User>, val bots: List<Bot>)
+
 class DarkTalkRepository(
     val preferencesManager: PreferencesManager,
     private val networkClient: NetworkClient,
@@ -49,6 +55,18 @@ class DarkTalkRepository(
     private var api: DarkTalkApi = networkClient.createApi()
     private val ioScope = CoroutineScope(Dispatchers.IO)
 
+    /** Чаты, которые сервер больше не отдаёт (404): не показываем их, пока чат не создадут заново. */
+    private val unavailableChatIds: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val botAccessMutex = Mutex()
+
+    companion object {
+        /** Resource.Error.code: чат или его сообщения вернули 404 (чат удалён / бот остановлен). */
+        const val ERROR_CHAT_UNAVAILABLE = "chat_unavailable"
+    }
+
+    /** Доступ к ботам включён для аккаунта (GET chat/api/bots/ вернул 200). */
+    val botAccess: StateFlow<Boolean> get() = preferencesManager.botAccessFlow
+
     init {
         // Observe WebSocket events to automatically persist incoming chats and messages to Room
         ioScope.launch {
@@ -56,7 +74,11 @@ class DarkTalkRepository(
                 when (event) {
                     is WsEvent.ChatCreated -> {
                         val curId = preferencesManager.userId
+                        unavailableChatIds.remove(event.chatId)
                         database.chatDao().insertChat(ChatEntity.fromDomain(event.chat, curId))
+                    }
+                    is WsEvent.BotMessageRead -> {
+                        database.messageDao().markBotRead(event.chatId, event.messageId)
                     }
                     is WsEvent.MessageCreated -> {
                         persistMessage(event.message)
@@ -90,7 +112,10 @@ class DarkTalkRepository(
             database.userDao().getUserById(curUserId).map { it?.toDomain() }
         }
     }
-    val cachedChats: Flow<List<Chat>> = database.chatDao().getAllChats().map { list -> list.map { it.toDomain() } }
+    val cachedChats: Flow<List<Chat>> =
+        combine(database.chatDao().getAllChats(), preferencesManager.botAccessFlow) { list, botsAllowed ->
+            list.map { it.toDomain() }.filter { botsAllowed || it.chatType != "bot" }
+        }
 
     fun getCachedMessages(chatId: Long): Flow<List<Message>> {
         return database.messageDao().getMessagesForChat(chatId).map { list -> list.map { it.toDomain() } }
@@ -207,6 +232,7 @@ class DarkTalkRepository(
         return try {
             val devId = preferencesManager.deviceId
             api.logout(LogoutRequest(deviceId = devId))
+            unavailableChatIds.clear()
             webSocketManager.disconnectAll()
             preferencesManager.clearAuth()
             // Clear Room database on logout
@@ -394,6 +420,152 @@ class DarkTalkRepository(
         }
     }
 
+    /** Поиск для диалога «Новый чат»: пользователи и боты (боты приходят в опциональном массиве `bots`). */
+    suspend fun searchUsersAndBots(query: String): Resource<UserSearchResult> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return Resource.Success(UserSearchResult(emptyList(), emptyList()))
+        return try {
+            val response = api.searchUsers(trimmed)
+            val body = response.body()
+            if (response.isSuccessful && body != null) {
+                val bots = if (botAccess.value) body.bots.orEmpty() else emptyList()
+                Resource.Success(UserSearchResult(body.users, bots))
+            } else {
+                Resource.Error(parseServerError(response.errorBody()?.string()) ?: "Failed to search users")
+            }
+        } catch (e: Exception) {
+            Resource.Error(e.localizedMessage ?: "Error searching users")
+        }
+    }
+
+    // ---------------------------------------------------------------- Боты
+
+    /**
+     * Проверка доступа к ботам: 200 включает функцию (даже при пустом списке), 403 скрывает.
+     * При сетевой ошибке остаётся прежнее значение. Одновременные вызовы выстраиваются в очередь.
+     */
+    suspend fun refreshBotAccess(): Boolean = botAccessMutex.withLock {
+        try {
+            val response = api.getBots()
+            when {
+                response.isSuccessful -> preferencesManager.botAccessAllowed = true
+                response.code() == 403 -> {
+                    preferencesManager.botAccessAllowed = false
+                    database.messageDao().deleteMessagesOfBotChats()
+                    database.chatDao().deleteBotChats()
+                }
+                else -> {} // нет сети / ошибка сервера: ничего не меняем
+            }
+        } catch (e: Exception) {
+            // оставляем прежнее значение
+        }
+        preferencesManager.botAccessAllowed
+    }
+
+    /** 403 на запрос к ботам: возможно, доступ отозвали. Перепроверяем в фоне. */
+    private fun onBotRequestDenied(httpCode: Int) {
+        if (httpCode == 403 && botAccess.value) ioScope.launch { refreshBotAccess() }
+    }
+
+    /** Явный запуск бота по его bot_id: сервер сам создаёт чат и шлёт боту /start. */
+    suspend fun startBot(botId: String): Resource<StartBotResponse> {
+        val id = botId.trim()
+        if (id.isEmpty()) return Resource.Error("Bot ID is empty")
+        return try {
+            val response = api.startBot(id)
+            val body = response.body()
+            if (response.isSuccessful && body != null) {
+                unavailableChatIds.remove(body.chatId)
+                Resource.Success(body)
+            } else {
+                onBotRequestDenied(response.code())
+                Resource.Error(parseServerError(response.errorBody()?.string()) ?: "Failed to start bot: ${response.code()}")
+            }
+        } catch (e: Exception) {
+            Resource.Error(e.localizedMessage ?: "Error starting bot")
+        }
+    }
+
+    /** Остановка бота: чат пропадает у пользователя, поэтому чистим и локальную копию. */
+    suspend fun stopBot(botId: String, chatId: Long? = null): Resource<Unit> {
+        return try {
+            val response = api.stopBot(botId)
+            if (response.isSuccessful) {
+                (response.body()?.chatId ?: chatId)?.let { dropUnavailableChat(it) }
+                Resource.Success(Unit)
+            } else {
+                onBotRequestDenied(response.code())
+                Resource.Error(parseServerError(response.errorBody()?.string()) ?: "Failed to stop bot: ${response.code()}")
+            }
+        } catch (e: Exception) {
+            Resource.Error(e.localizedMessage ?: "Error stopping bot")
+        }
+    }
+
+    /** Одноразовый launch_url для WebApp бота (5 минут, один раз). Открывать целиком, вместе с #fragment. */
+    suspend fun getBotWebAppLaunchUrl(botPk: Long): Resource<String> {
+        return try {
+            val response = api.getBotWebAppLaunch(botPk)
+            val url = response.body()?.launchUrl
+            if (response.isSuccessful && !url.isNullOrBlank()) {
+                Resource.Success(url)
+            } else {
+                onBotRequestDenied(response.code())
+                Resource.Error(parseServerError(response.errorBody()?.string()) ?: "Failed to open bot WebApp: ${response.code()}")
+            }
+        } catch (e: Exception) {
+            Resource.Error(e.localizedMessage ?: "Error opening bot WebApp")
+        }
+    }
+
+    suspend fun addBotToGroup(chatId: Long, botId: String): Resource<Unit> {
+        val id = botId.trim()
+        if (id.isEmpty()) return Resource.Error("Bot ID is empty")
+        return try {
+            val response = api.addBotToGroup(chatId, AddBotToGroupRequest(botId = id))
+            if (response.isSuccessful) {
+                Resource.Success(Unit)
+            } else {
+                onBotRequestDenied(response.code())
+                Resource.Error(parseServerError(response.errorBody()?.string()) ?: "Failed to add bot to group: ${response.code()}")
+            }
+        } catch (e: Exception) {
+            Resource.Error(e.localizedMessage ?: "Error adding bot to group")
+        }
+    }
+
+    suspend fun removeBotFromGroup(chatId: Long, botPk: Long): Resource<Unit> {
+        return try {
+            val response = api.removeBotFromGroup(chatId, botPk)
+            if (response.isSuccessful) {
+                Resource.Success(Unit)
+            } else {
+                onBotRequestDenied(response.code())
+                Resource.Error(parseServerError(response.errorBody()?.string()) ?: "Failed to remove bot from group: ${response.code()}")
+            }
+        } catch (e: Exception) {
+            Resource.Error(e.localizedMessage ?: "Error removing bot from group")
+        }
+    }
+
+    /** Чат пропал на сервере (404): убираем его и сообщения из Room и не показываем, пока он не появится снова. */
+    private suspend fun dropUnavailableChat(chatId: Long) {
+        unavailableChatIds.add(chatId)
+        database.chatDao().deleteChatById(chatId)
+        database.messageDao().deleteMessagesForChat(chatId)
+    }
+
+    // ---------------------------------------------------------------- Статус «в сети»
+
+    /** Раз в 3 минуты, пока приложение на экране (как на десктопе: POST account/api/set-online/). */
+    suspend fun setOnline(): Boolean {
+        return try {
+            api.setOnline().isSuccessful
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     suspend fun addParticipants(chatId: Long, usernames: List<String>): Resource<Unit> {
         if (usernames.isEmpty()) return Resource.Success(Unit)
         return try {
@@ -483,24 +655,34 @@ class DarkTalkRepository(
                 val chats = response.body()!!.chats
                 val curId = preferencesManager.userId
 
+                val botsAllowed = botAccess.value
                 val gate = Semaphore(6)
                 val enrichedChats = coroutineScope {
-                    chats.map { chat ->
-                        async(Dispatchers.IO) {
-                            var lastMsg = chat.lastMessage
-                            if (lastMsg == null) {
-                                val local = database.messageDao().getLatestMessageForChatSync(chat.id)?.toDomain()
-                                val lastId = chat.lastMessageId
-                                val needsFetch = lastId != null && (local == null || local.id < lastId)
-                                lastMsg = if (needsFetch) {
-                                    gate.withPermit {
-                                        runCatching { api.getMessages(chat.id, 1, null).body()?.messages?.lastOrNull() }.getOrNull()
-                                    }?.also { database.messageDao().insertMessage(MessageEntity.fromDomain(it)) } ?: local
-                                } else local
+                    chats
+                        .filter { it.id !in unavailableChatIds && (botsAllowed || it.chatType != "bot") }
+                        .map { chat ->
+                            async<Chat?>(Dispatchers.IO) {
+                                var lastMsg = chat.lastMessage
+                                if (lastMsg == null) {
+                                    val local = database.messageDao().getLatestMessageForChatSync(chat.id)?.toDomain()
+                                    val lastId = chat.lastMessageId
+                                    val needsFetch = lastId != null && (local == null || local.id < lastId)
+                                    lastMsg = if (needsFetch) {
+                                        val resp = gate.withPermit {
+                                            runCatching { api.getMessages(chat.id, 1, null) }.getOrNull()
+                                        }
+                                        if (resp?.code() == 404) {
+                                            // сообщения чата недоступны (например, бот остановлен): чат скрываем
+                                            unavailableChatIds.add(chat.id)
+                                            return@async null
+                                        }
+                                        resp?.body()?.messages?.lastOrNull()
+                                            ?.also { database.messageDao().insertMessage(MessageEntity.fromDomain(it)) } ?: local
+                                    } else local
+                                }
+                                chat.copy(lastMessage = lastMsg)
                             }
-                            chat.copy(lastMessage = lastMsg)
-                        }
-                    }.awaitAll()
+                        }.awaitAll().filterNotNull()
                 }
 
                 val validChatIds = enrichedChats.map { it.id }
@@ -525,7 +707,7 @@ class DarkTalkRepository(
 
                 Resource.Success(enrichedChats)
             } else {
-                val cached = database.chatDao().getAllChatsSync()
+                val cached = visibleCachedChats()
                 if (cached.isNotEmpty()) {
                     val enriched = cached.map { chatEntity ->
                         val domainChat = chatEntity.toDomain()
@@ -538,7 +720,7 @@ class DarkTalkRepository(
                 }
             }
         } catch (e: Exception) {
-            val cached = database.chatDao().getAllChatsSync()
+            val cached = visibleCachedChats()
             if (cached.isNotEmpty()) {
                 val enriched = cached.map { chatEntity ->
                     val domainChat = chatEntity.toDomain()
@@ -550,6 +732,13 @@ class DarkTalkRepository(
                 Resource.Error(e.localizedMessage ?: "Error loading chats")
             }
         }
+    }
+
+    /** Кэш чатов без недоступных и без бот-чатов, если доступа к ботам нет. */
+    private suspend fun visibleCachedChats(): List<ChatEntity> {
+        val botsAllowed = botAccess.value
+        return database.chatDao().getAllChatsSync()
+            .filter { it.id !in unavailableChatIds && (botsAllowed || it.chatType != "bot") }
     }
 
     suspend fun createDirectChat(participantName: String): Resource<Long> {
@@ -593,6 +782,10 @@ class DarkTalkRepository(
     suspend fun getChatDetails(chatId: Long): Resource<Chat> {
         return try {
             val response = api.getChatDetails(chatId)
+            if (response.code() == 404) {
+                dropUnavailableChat(chatId)
+                return Resource.Error("Chat is unavailable", code = ERROR_CHAT_UNAVAILABLE)
+            }
             if (response.isSuccessful && response.body() != null) {
                 val chat = response.body()!!
                 database.chatDao().insertChat(ChatEntity.fromDomain(chat, preferencesManager.userId))
@@ -659,6 +852,10 @@ class DarkTalkRepository(
         }
         return try {
             val response = api.getMessages(chatId, limit, beforeId)
+            if (response.code() == 404) {
+                dropUnavailableChat(chatId)
+                return Resource.Error("Chat is unavailable", code = ERROR_CHAT_UNAVAILABLE)
+            }
             if (response.isSuccessful && response.body() != null) {
                 val page = response.body()!!
                 if (page.messages.isNotEmpty()) {

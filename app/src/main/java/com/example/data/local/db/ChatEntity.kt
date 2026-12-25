@@ -2,6 +2,7 @@ package com.example.data.local.db
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.example.data.model.Bot
 import com.example.data.model.Chat
 import com.example.data.model.ChatParticipant
 import com.example.data.model.Message
@@ -24,12 +25,21 @@ data class ChatEntity(
     val lastMessageAttachmentName: String? = null,
     val lastMessageTime: String? = null,
     val lastMessageSenderName: String? = null,
+    /** Имя бота-автора последнего сообщения (у таких сообщений sender == null). */
+    val lastMessageSenderBotName: String? = null,
     val otherUserId: Long?,
     val otherUserName: String?,
     val otherUserAvatar: String?,
     val otherUserOnline: Boolean?,
     val sortTimestamp: Long = 0L,
-    val cachedAt: Long = System.currentTimeMillis()
+    val cachedAt: Long = System.currentTimeMillis(),
+    // Карточка бота для чатов с chat_type == "bot"
+    val botPk: Long? = null,
+    val botId: String? = null,
+    val botName: String? = null,
+    val botAvatar: String? = null,
+    val botDescription: String? = null,
+    val botWebAppUrl: String? = null
 ) {
     fun toDomain(): Chat {
         val participantsList = mutableListOf<ChatParticipant>()
@@ -55,7 +65,8 @@ data class ChatEntity(
                 attachment = lastMessageAttachment,
                 attachmentName = lastMessageAttachmentName,
                 createdAt = lastMessageTime,
-                sender = lastMessageSenderName?.let { User(id = 0L, username = it) }
+                sender = lastMessageSenderName?.let { User(id = 0L, username = it) },
+                senderBot = lastMessageSenderBotName?.let { Bot(id = 0L, botId = "", name = it) }
             )
         } else null
 
@@ -68,7 +79,17 @@ data class ChatEntity(
             createdBy = createdBy?.let { User(id = it, username = "") },
             unreadCount = unreadCount,
             participants = participantsList,
-            lastMessage = lastMsg
+            lastMessage = lastMsg,
+            bot = botPk?.let {
+                Bot(
+                    id = it,
+                    botId = botId.orEmpty(),
+                    name = botName.orEmpty(),
+                    description = botDescription,
+                    avatar = botAvatar,
+                    webAppUrl = botWebAppUrl
+                )
+            }
         )
     }
 
@@ -94,11 +115,18 @@ data class ChatEntity(
                 lastMessageAttachmentName = lastMsg?.attachmentName,
                 lastMessageTime = lastMsg?.createdAt,
                 lastMessageSenderName = lastMsg?.sender?.username,
+                lastMessageSenderBotName = lastMsg?.senderBot?.name,
                 otherUserId = otherPart?.id,
                 otherUserName = otherPart?.username,
                 otherUserAvatar = otherPart?.avatar,
                 otherUserOnline = otherPart?.isOnline,
-                sortTimestamp = sortTs
+                sortTimestamp = sortTs,
+                botPk = chat.bot?.id,
+                botId = chat.bot?.botId,
+                botName = chat.bot?.name,
+                botAvatar = chat.bot?.avatar,
+                botDescription = chat.bot?.description,
+                botWebAppUrl = chat.bot?.webAppUrl
             )
         }
     }

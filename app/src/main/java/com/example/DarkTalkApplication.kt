@@ -1,6 +1,9 @@
 package com.example
 
 import android.app.Application
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
 import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -19,6 +22,12 @@ import com.example.push.PushRegistrar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class DarkTalkApplication : Application(), ImageLoaderFactory {
@@ -40,6 +49,11 @@ class DarkTalkApplication : Application(), ImageLoaderFactory {
 
     lateinit var repository: DarkTalkRepository
         private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** Приложение на экране (хотя бы одна Activity в STARTED). */
+    private val appInForeground = MutableStateFlow(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -82,10 +96,36 @@ class DarkTalkApplication : Application(), ImageLoaderFactory {
         }
 
         // Push-уведомления: при каждом входе (и при запуске уже вошедшего) отдаём серверу FCM-токен устройства.
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        appScope.launch {
             preferencesManager.isLoggedInFlow.collect { loggedIn ->
                 if (loggedIn) PushRegistrar.sync(this@DarkTalkApplication)
             }
+        }
+
+        ProcessLifecycleOwner.get().lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> appInForeground.value = true
+                Lifecycle.Event.ON_STOP -> appInForeground.value = false
+                else -> {}
+            }
+        })
+
+        // Пока вошли в аккаунт и приложение на экране: перепроверяем доступ к ботам и раз в 3 минуты шлём
+        // POST account/api/set-online/ (статус «в сети», как на десктопе). При возврате в приложение первый
+        // запрос уходит сразу.
+        appScope.launch {
+            combine(preferencesManager.isLoggedInFlow, appInForeground) { loggedIn, foreground -> loggedIn && foreground }
+                .distinctUntilChanged()
+                .collectLatest { active ->
+                    if (!active) return@collectLatest
+                    coroutineScope {
+                        launch { repository.refreshBotAccess() }
+                        while (true) {
+                            repository.setOnline()
+                            delay(ONLINE_HEARTBEAT_MS)
+                        }
+                    }
+                }
         }
     }
 
@@ -113,6 +153,9 @@ class DarkTalkApplication : Application(), ImageLoaderFactory {
     }
 
     companion object {
+        /** Как на десктопе: статус «в сети» обновляется раз в 3 минуты. */
+        private const val ONLINE_HEARTBEAT_MS = 3 * 60 * 1000L
+
         lateinit var instance: DarkTalkApplication
             private set
     }

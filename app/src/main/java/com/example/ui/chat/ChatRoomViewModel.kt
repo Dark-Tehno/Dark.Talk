@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.DarkTalkApplication
 import com.example.data.model.Chat
+import com.example.data.model.BotMessageRead
 import com.example.data.model.Message
 import com.example.data.model.MessageReaction
 import com.example.data.model.User
@@ -39,7 +40,11 @@ data class ChatRoomUiState(
     val replyingTo: Message? = null,
     val editingMessage: Message? = null,
     val chatWallpaper: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    /** Сервер вернул 404 на чат/сообщения (чат удалён, бот остановлен) или доступ к ботам пропал: экран закрываем. */
+    val chatUnavailable: Boolean = false,
+    /** У аккаунта есть доступ к ботам: иначе «Добавить бота» в группах скрыто. */
+    val botAccess: Boolean = false
 )
 
 class ChatRoomViewModel(
@@ -49,7 +54,8 @@ class ChatRoomViewModel(
 
     private val _uiState = MutableStateFlow(
         ChatRoomUiState(
-            chatWallpaper = repository.preferencesManager.getChatWallpaper(chatId)
+            chatWallpaper = repository.preferencesManager.getChatWallpaper(chatId),
+            botAccess = repository.botAccess.value
         )
     )
     val uiState: StateFlow<ChatRoomUiState> = _uiState.asStateFlow()
@@ -88,6 +94,16 @@ class ChatRoomViewModel(
         }
 
         repository.webSocketManager.enterChatRoom(chatId)
+
+        // Доступ к ботам пропал, а мы в бот-чате: чат больше недоступен (как на десктопе).
+        viewModelScope.launch {
+            repository.botAccess.collect { allowed ->
+                _uiState.update { st ->
+                    val botChatLost = !allowed && st.chat?.chatType == "bot"
+                    st.copy(botAccess = allowed, chatUnavailable = st.chatUnavailable || botChatLost)
+                }
+            }
+        }
 
         viewModelScope.launch {
             var previous = WsConnectionState.DISCONNECTED
@@ -129,15 +145,30 @@ class ChatRoomViewModel(
             }
             when (val result = repository.getChatDetails(chatId)) {
                 is Resource.Success -> {
-                    _uiState.update { it.copy(chat = result.data) }
-                    resolveOtherUserProfile(result.data)
+                    val chat = result.data
+                    if (chat.chatType == "bot" && !repository.botAccess.value) {
+                        _uiState.update { it.copy(chat = chat, chatUnavailable = true) }
+                    } else {
+                        _uiState.update { it.copy(chat = chat) }
+                        resolveOtherUserProfile(chat)
+                    }
                 }
+                is Resource.Error -> markUnavailableIfGone(result)
                 else -> {}
             }
         }
     }
 
+    /** 404 от сервера: чат пропал (удалён, бот остановлен): экран закроется, локальные данные уже очищены. */
+    private fun markUnavailableIfGone(error: Resource.Error) {
+        if (error.code == DarkTalkRepository.ERROR_CHAT_UNAVAILABLE) {
+            _uiState.update { it.copy(chatUnavailable = true, isLoading = false, isLoadingMore = false) }
+        }
+    }
+
     private fun resolveOtherUserProfile(chat: Chat) {
+        // В бот-чате единственный участник — сам пользователь, «собеседник» — бот (chat.bot)
+        if (chat.chatType == "bot") return
         val other = chat.participants.firstOrNull { it.user?.id != currentUserId }?.user ?: return
         viewModelScope.launch {
             val fullUser = repository.getUserById(other.id) ?: other
@@ -163,7 +194,10 @@ class ChatRoomViewModel(
                     }
                     msgs.lastOrNull { it.sender?.id != currentUserId }?.let { markAsRead(it.id, it.sender?.id) }
                 }
-                is Resource.Error -> _uiState.update { it.copy(isLoading = false, errorMessage = result.message) }
+                is Resource.Error -> {
+                    if (result.code == DarkTalkRepository.ERROR_CHAT_UNAVAILABLE) markUnavailableIfGone(result)
+                    else _uiState.update { it.copy(isLoading = false, errorMessage = result.message) }
+                }
                 is Resource.Loading -> {}
             }
         }
@@ -175,6 +209,8 @@ class ChatRoomViewModel(
             val result = repository.getMessages(chatId, limit = 50)
             if (result is Resource.Success) {
                 _uiState.update { it.copy(messages = merge(it.messages, result.data.messages)) }
+            } else if (result is Resource.Error) {
+                markUnavailableIfGone(result)
             }
         }
     }
@@ -194,7 +230,10 @@ class ChatRoomViewModel(
                         isLoadingMore = false
                     )
                 }
-                is Resource.Error -> _uiState.update { it.copy(isLoadingMore = false) }
+                is Resource.Error -> {
+                    _uiState.update { it.copy(isLoadingMore = false) }
+                    markUnavailableIfGone(result)
+                }
                 is Resource.Loading -> {}
             }
         }
@@ -233,6 +272,17 @@ class ChatRoomViewModel(
                         state.copy(messages = state.messages.map { msg ->
                             if (msg.id <= event.messageId && !msg.readBy.contains(event.userId)) {
                                 msg.copy(readBy = msg.readBy + event.userId)
+                            } else msg
+                        })
+                    }
+                }
+            }
+            is WsEvent.BotMessageRead -> {
+                if (event.chatId == chatId) {
+                    _uiState.update { state ->
+                        state.copy(messages = state.messages.map { msg ->
+                            if (msg.id <= event.messageId && msg.botReadBy.orEmpty().none { it.botId == event.botId }) {
+                                msg.copy(botReadBy = msg.botReadBy.orEmpty() + BotMessageRead(botId = event.botId, readAt = event.readAt))
                             } else msg
                         })
                     }
@@ -424,6 +474,55 @@ class ChatRoomViewModel(
     fun removeParticipant(userId: Long) {
         viewModelScope.launch {
             when (val res = repository.leaveOrRemoveParticipant(chatId, userId)) {
+                is Resource.Success -> loadChatDetails()
+                is Resource.Error -> _uiState.update { it.copy(errorMessage = res.message) }
+                is Resource.Loading -> {}
+            }
+        }
+    }
+
+    /** Остановить бота этого чата: чат пропадает из списка, экран закрывается. */
+    fun stopBot(onDone: () -> Unit) {
+        val botId = _uiState.value.chat?.bot?.botId?.takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch {
+            when (val res = repository.stopBot(botId, chatId)) {
+                is Resource.Success -> onDone()
+                is Resource.Error -> _uiState.update { it.copy(errorMessage = res.message) }
+                is Resource.Loading -> {}
+            }
+        }
+    }
+
+    /** Одноразовая ссылка WebApp бота; открыть нужно целиком, вместе с #fragment. */
+    fun openBotWebApp(onUrl: (String) -> Unit) {
+        val botPk = _uiState.value.chat?.bot?.id ?: return
+        viewModelScope.launch {
+            when (val res = repository.getBotWebAppLaunchUrl(botPk)) {
+                is Resource.Success -> onUrl(res.data)
+                is Resource.Error -> _uiState.update { it.copy(errorMessage = res.message) }
+                is Resource.Loading -> {}
+            }
+        }
+    }
+
+    /** Добавить бота в группу (админ/владелец, бот должен быть уже запущен пользователем). */
+    fun addBotToGroup(botId: String, onDone: () -> Unit = {}) {
+        if (botId.isBlank()) return
+        viewModelScope.launch {
+            when (val res = repository.addBotToGroup(chatId, botId)) {
+                is Resource.Success -> {
+                    loadChatDetails()
+                    onDone()
+                }
+                is Resource.Error -> _uiState.update { it.copy(errorMessage = res.message) }
+                is Resource.Loading -> {}
+            }
+        }
+    }
+
+    fun removeBotFromGroup(botPk: Long) {
+        viewModelScope.launch {
+            when (val res = repository.removeBotFromGroup(chatId, botPk)) {
                 is Resource.Success -> loadChatDetails()
                 is Resource.Error -> _uiState.update { it.copy(errorMessage = res.message) }
                 is Resource.Loading -> {}

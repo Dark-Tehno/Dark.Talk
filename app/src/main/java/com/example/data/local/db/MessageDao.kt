@@ -39,11 +39,19 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE id = :messageId")
     suspend fun deleteMessageById(messageId: Long)
 
+    /** Бот прочитал сообщения чата до messageId включительно. */
+    @Query("UPDATE messages SET isBotRead = 1 WHERE chatId = :chatId AND id <= :messageId")
+    suspend fun markBotRead(chatId: Long, messageId: Long)
+
     @Query("UPDATE messages SET isDeleted = 1, text = '', attachment = NULL, attachmentName = NULL, attachmentSize = NULL WHERE id = :messageId")
     suspend fun markMessageDeleted(messageId: Long)
 
     @Query("DELETE FROM messages WHERE chatId = :chatId")
     suspend fun deleteMessagesForChat(chatId: Long)
+
+    /** Переписка с ботами: вызывать до ChatDao.deleteBotChats(), пока чаты ещё есть в таблице. */
+    @Query("DELETE FROM messages WHERE chatId IN (SELECT id FROM chats WHERE chatType = 'bot')")
+    suspend fun deleteMessagesOfBotChats()
 
     @Query("DELETE FROM messages WHERE chatId NOT IN (:validChatIds)")
     suspend fun deleteMessagesNotInChats(validChatIds: List<Long>)

@@ -140,7 +140,26 @@ data class AppTranslations(
     val outgoingCall: String,
     val acceptCall: String,
     val declineCall: String,
-    val endCall: String
+    val endCall: String,
+
+    // Bots
+    val botsTitle: String,
+    val botLabel: String,
+    val newBotAction: String,
+    val botIdLabel: String,
+    val botIdHint: String,
+    val botIdHelp: String,
+    val botIdRequired: String,
+    val startBotButton: String,
+    val stopBotAction: String,
+    val confirmStopBot: String, // %s = имя бота
+    val openBotWebApp: String,
+    val manageBotsAction: String,
+    val addBotAction: String,
+    val addBotHelp: String,
+    val groupBotsTitle: String,
+    val removeBotFromGroup: String,
+    val startConversationSubtitleBots: String
 )
 
 val RuTranslations = AppTranslations(
@@ -280,7 +299,26 @@ val RuTranslations = AppTranslations(
     outgoingCall = "Исходящий звонок",
     acceptCall = "Принять",
     declineCall = "Отклонить",
-    endCall = "Завершить"
+    endCall = "Завершить",
+
+    // Bots
+    botsTitle = "Боты",
+    botLabel = "Бот",
+    newBotAction = "Запустить бота",
+    botIdLabel = "ID бота",
+    botIdHint = "например, helperbot",
+    botIdHelp = "Введите bot_id бота, полученный от его владельца.",
+    botIdRequired = "Введите ID бота",
+    startBotButton = "Запустить",
+    stopBotAction = "Остановить бота",
+    confirmStopBot = "Остановить бота «%s»? Чат с ним пропадёт из списка.",
+    openBotWebApp = "Открыть WebApp",
+    manageBotsAction = "Управление ботами",
+    addBotAction = "Добавить бота",
+    addBotHelp = "Сначала запустите бота в личном чате. Чтобы бот мог писать в группу, каждый её участник должен запустить этого бота.",
+    groupBotsTitle = "Боты группы",
+    removeBotFromGroup = "Убрать бота из группы",
+    startConversationSubtitleBots = "Создайте новый чат или запустите бота для начала общения"
 )
 
 val EnTranslations = AppTranslations(
@@ -420,7 +458,26 @@ val EnTranslations = AppTranslations(
     outgoingCall = "Outgoing Call",
     acceptCall = "Accept",
     declineCall = "Decline",
-    endCall = "End Call"
+    endCall = "End Call",
+
+    // Bots
+    botsTitle = "Bots",
+    botLabel = "Bot",
+    newBotAction = "Start a bot",
+    botIdLabel = "Bot ID",
+    botIdHint = "e.g. helperbot",
+    botIdHelp = "Enter the bot_id provided by the bot's owner.",
+    botIdRequired = "Enter a bot ID",
+    startBotButton = "Start",
+    stopBotAction = "Stop bot",
+    confirmStopBot = "Stop bot \"%s\"? The chat will disappear from your list.",
+    openBotWebApp = "Open WebApp",
+    manageBotsAction = "Manage bots",
+    addBotAction = "Add Bot",
+    addBotHelp = "Start the bot in a private chat first. Every group member must have started this bot before it can write to the group.",
+    groupBotsTitle = "Group bots",
+    removeBotFromGroup = "Remove bot from group",
+    startConversationSubtitleBots = "Start a new conversation or launch a bot"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { RuTranslations }

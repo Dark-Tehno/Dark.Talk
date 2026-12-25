@@ -2,6 +2,7 @@ package com.example.ui.chat
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.media.MediaRecorder
@@ -62,6 +63,8 @@ import com.example.ui.call.describeCallMessage
 import com.example.ui.call.rememberCallPermissionRequester
 import com.example.data.model.Chat
 import com.example.data.model.Message
+import com.example.data.model.isReadByOthers
+import com.example.data.model.senderName
 import com.example.data.model.User
 import com.example.ui.chats.UserSearchResultRow
 import com.example.ui.components.*
@@ -117,6 +120,9 @@ fun ChatRoomScreen(
     var fullScreenImageUrl by remember { mutableStateOf<String?>(null) }
     var fullScreenImageName by remember { mutableStateOf<String?>(null) }
     var isAddParticipantOpen by remember { mutableStateOf(false) }
+    var isAddBotOpen by remember { mutableStateOf(false) }
+    var addBotIdInput by remember { mutableStateOf("") }
+    var isStopBotConfirmOpen by remember { mutableStateOf(false) }
     var participantSearchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<User>>(emptyList()) }
     var selectedParticipants by remember { mutableStateOf<List<User>>(emptyList()) }
@@ -125,12 +131,20 @@ fun ChatRoomScreen(
     // ---- данные о чате ----
     val chat = uiState.chat
     val isGroup = chat?.chatType == "group"
-    val otherUser = uiState.otherUserProfile ?: chat?.participants?.firstOrNull { it.user?.id != myId }?.user
+    // Бот-чат: единственный участник — сам пользователь, «собеседник» — бот (chat.bot)
+    val isBot = chat?.chatType == "bot"
+    val botInfo = chat?.bot
+    val otherUser = if (isBot) null else uiState.otherUserProfile ?: chat?.participants?.firstOrNull { it.user?.id != myId }?.user
     val myRole = chat?.participants?.firstOrNull { it.user?.id == myId }?.role?.lowercase()
     val canModerate = isGroup && (myRole == "owner" || myRole == "admin")
-    val headerTitle = if (isGroup) (chat?.title ?: chatTitle) else (otherUser?.username ?: chatTitle)
+    val headerTitle = when {
+        isBot -> botInfo?.name?.takeIf { it.isNotBlank() } ?: chat?.title ?: chatTitle
+        isGroup -> chat?.title ?: chatTitle
+        else -> otherUser?.username ?: chatTitle
+    }
     val subtitle: String? = when {
         uiState.typingUserIds.isNotEmpty() -> "typing…"
+        isBot -> botInfo?.description?.takeIf { it.isNotBlank() } ?: strings.botLabel
         isGroup && chat != null && chat.participants.size > 1 -> "${chat.participants.size} members"
         isGroup -> null
         otherUser?.isOnline == true -> "online"
@@ -138,22 +152,32 @@ fun ChatRoomScreen(
         else -> null
     }
 
+    // Чат пропал на сервере (404: удалён / бот остановлен) или доступ к ботам отозван: выходим из экрана
+    LaunchedEffect(uiState.chatUnavailable) {
+        if (uiState.chatUnavailable) onBackClick()
+    }
+
     // ---- звонки (личные и групповые чаты) ----
     val callManager = remember { DarkTalkApplication.instance.callManager }
     val callState by callManager.state.collectAsState()
     val requestCallPermissions = rememberCallPermissionRequester()
     val enStrings = LocalAppStrings.current === com.example.util.EnTranslations
+    // Бот в сигналинге звонков адресуется отрицательным id (-bot.id), чтобы не пересекаться с id пользователей
+    val botPeer = botInfo?.let { CallPeer(-it.id, it.name, it.avatar) }
     fun startCall(video: Boolean) {
-        val peer = otherUser ?: return
-        requestCallPermissions(video) {
-            callManager.startCall(viewModel.chatId, CallPeer(peer.id, peer.username, peer.avatar), video)
+        val peer = if (isBot) botPeer else otherUser?.let { CallPeer(it.id, it.username, it.avatar) }
+        if (peer == null) return
+        requestCallPermissions(video && !isBot) {
+            callManager.startCall(viewModel.chatId, peer, video && !isBot)
         }
     }
 
     // ---- групповые звонки (mesh, до 6 человек) ----
     val groupCalls by callManager.groupCalls.collectAsState()
     val groupCall = groupCalls[viewModel.chatId]
-    val chatPeers = chat?.participants?.mapNotNull { it.user }?.map { CallPeer(it.id, it.username, it.avatar) }.orEmpty()
+    // Боты группы тоже участвуют в звонках: показываем их по имени (id отрицательный)
+    val chatPeers = chat?.participants?.mapNotNull { it.user }?.map { CallPeer(it.id, it.username, it.avatar) }.orEmpty() +
+        chat?.bots.orEmpty().map { CallPeer(-it.id, it.name, it.avatar) }
     LaunchedEffect(viewModel.chatId, isGroup) {
         if (isGroup) callManager.refreshGroupCall(viewModel.chatId)
     }
@@ -325,7 +349,7 @@ fun ChatRoomScreen(
     }
 
     // ---- список с разделителями дней ----
-    val listItems = remember(uiState.messages, isGroup, myId) {
+    val listItems = remember(uiState.messages, isGroup, isBot, myId) {
         val out = mutableListOf<RoomItem>()
         var lastDay: String? = null
         var prev: Message? = null
@@ -336,7 +360,7 @@ fun ChatRoomScreen(
                 lastDay = day
                 prev = null
             }
-            val showSender = isGroup && m.sender?.id != myId && prev?.sender?.id != m.sender?.id
+            val showSender = (isGroup || isBot) && m.sender?.id != myId && senderKey(prev) != senderKey(m)
             out += RoomItem.Msg(m, showSender)
             prev = m
         }
@@ -393,10 +417,14 @@ fun ChatRoomScreen(
                 wsState = uiState.roomWsState,
                 titleLeading = {
                     AvatarView(
-                        avatarUrl = if (isGroup) chat?.avatar else otherUser?.avatar,
+                        avatarUrl = when {
+                            isBot -> botInfo?.avatar ?: chat?.avatar
+                            isGroup -> chat?.avatar
+                            else -> otherUser?.avatar
+                        },
                         displayName = headerTitle,
                         size = 38.dp,
-                        isOnline = if (!isGroup) otherUser?.isOnline else null
+                        isOnline = if (!isGroup && !isBot) otherUser?.isOnline else null
                     )
                 },
                 actions = {
@@ -409,13 +437,19 @@ fun ChatRoomScreen(
                             Icon(Icons.Default.Videocam, contentDescription = "Group video call", tint = accent)
                         }
                     }
-                    if (!isGroup && otherUser != null) {
+                    if (!isGroup && !isBot && otherUser != null) {
                         val idle = callState.phase == CallPhase.IDLE
                         IconButton(onClick = { startCall(false) }, enabled = idle) {
                             Icon(Icons.Default.Call, contentDescription = "Voice call", tint = accent)
                         }
                         IconButton(onClick = { startCall(true) }, enabled = idle) {
                             Icon(Icons.Default.Videocam, contentDescription = "Video call", tint = accent)
+                        }
+                    }
+                    if (isBot && botPeer != null) {
+                        // боты принимают только аудиозвонки
+                        IconButton(onClick = { startCall(false) }, enabled = callState.phase == CallPhase.IDLE) {
+                            Icon(Icons.Default.Call, contentDescription = "Voice call", tint = accent)
                         }
                     }
                     if (canModerate) {
@@ -555,7 +589,7 @@ fun ChatRoomScreen(
                     ComposerBanner(
                         icon = Icons.AutoMirrored.Filled.Reply,
                         tint = accent,
-                        title = "Replying to ${uiState.replyingTo?.sender?.username ?: "message"}",
+                        title = "Replying to ${uiState.replyingTo?.senderName ?: "message"}",
                         subtitle = uiState.replyingTo?.let { messagePreview(it) }.orEmpty(),
                         onClose = { viewModel.setReplyingTo(null) }
                     )
@@ -782,8 +816,79 @@ fun ChatRoomScreen(
                 onLeaveGroup = {
                     isChatInfoOpen = false
                     viewModel.leaveChat { onBackClick() }
+                },
+                botAccess = uiState.botAccess,
+                onAddBotClick = {
+                    isChatInfoOpen = false
+                    isAddBotOpen = true
+                },
+                onRemoveBot = { botPk -> viewModel.removeBotFromGroup(botPk) },
+                onOpenBotWebApp = {
+                    isChatInfoOpen = false
+                    viewModel.openBotWebApp { url ->
+                        // как на десктопе: открываем только http(s), ссылка целиком (вместе с #fragment)
+                        if (url.startsWith("https://", true) || url.startsWith("http://", true)) {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        }
+                    }
+                },
+                onStopBot = {
+                    isChatInfoOpen = false
+                    isStopBotConfirmOpen = true
                 }
             )
+        }
+
+        if (isStopBotConfirmOpen) {
+            GlassDialog(onDismiss = { isStopBotConfirmOpen = false }, accent = CrimsonError) {
+                Text(strings.stopBotAction, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, color = TextPrimary))
+                Spacer(Modifier.height(10.dp))
+                Text(strings.confirmStopBot.format(headerTitle), style = MaterialTheme.typography.bodyMedium.copy(color = TextSecondary))
+                Spacer(Modifier.height(18.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { isStopBotConfirmOpen = false }) { Text(strings.cancel, color = TextSecondary) }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(
+                        onClick = {
+                            isStopBotConfirmOpen = false
+                            viewModel.stopBot { onBackClick() }
+                        },
+                        modifier = Modifier.testTag("confirm_stop_bot_button")
+                    ) { Text(strings.stopBotAction, color = CrimsonError, fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+
+        if (isAddBotOpen) {
+            GlassDialog(onDismiss = { isAddBotOpen = false; addBotIdInput = "" }, accent = EmeraldSuccess) {
+                Text(strings.addBotAction, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, color = TextPrimary))
+                Spacer(Modifier.height(6.dp))
+                Text(strings.addBotHelp, style = MaterialTheme.typography.bodyMedium.copy(color = TextSecondary))
+                Spacer(Modifier.height(14.dp))
+                CyberTextField(
+                    value = addBotIdInput,
+                    onValueChange = { addBotIdInput = it },
+                    label = strings.botIdLabel,
+                    placeholder = strings.botIdHint,
+                    leadingIcon = { Icon(Icons.Default.SmartToy, null, tint = EmeraldSuccess) },
+                    testTag = "add_bot_id_input"
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { isAddBotOpen = false; addBotIdInput = "" }) { Text(strings.cancel, color = TextSecondary) }
+                    Spacer(Modifier.width(8.dp))
+                    CyberButton(
+                        text = strings.addBotAction,
+                        enabled = addBotIdInput.isNotBlank(),
+                        onClick = {
+                            viewModel.addBotToGroup(addBotIdInput.trim())
+                            isAddBotOpen = false
+                            addBotIdInput = ""
+                        },
+                        testTag = "add_bot_button"
+                    )
+                }
+            }
         }
 
         if (!fullScreenImageUrl.isNullOrBlank()) {
@@ -876,6 +981,10 @@ fun ChatRoomScreen(
     }
 }
 
+/** Ключ автора для группировки подряд идущих сообщений: бот и пользователь не должны склеиваться. */
+private fun senderKey(m: Message?): String? =
+    m?.senderBot?.let { "bot:${it.id}" } ?: m?.sender?.id?.let { "user:$it" }
+
 private fun messagePreview(m: Message): String = when {
     m.isDeleted -> "Message deleted"
     !m.text.isNullOrBlank() -> m.text
@@ -927,14 +1036,25 @@ fun ChatInfoModalBottomSheet(
     onDismiss: () -> Unit,
     onAddMembersClick: () -> Unit,
     onRemoveParticipant: (Long) -> Unit,
-    onLeaveGroup: () -> Unit = {}
+    onLeaveGroup: () -> Unit = {},
+    botAccess: Boolean = false,
+    onAddBotClick: () -> Unit = {},
+    onRemoveBot: (Long) -> Unit = {},
+    onOpenBotWebApp: () -> Unit = {},
+    onStopBot: () -> Unit = {}
 ) {
     if (chat == null) return
     val accent = CyanAccent
+    val strings = LocalAppStrings.current
     val isGroup = chat.chatType == "group"
+    val isBot = chat.chatType == "bot"
     val otherPart = chat.participants.firstOrNull { it.user?.id != currentUserId }?.user
-    val otherUser = otherUserProfile ?: otherPart
-    val chatTitle = if (isGroup) (chat.title ?: "Group Chat") else (otherUser?.username ?: chat.title ?: "User Profile")
+    val otherUser = if (isBot) null else (otherUserProfile ?: otherPart)
+    val chatTitle = when {
+        isBot -> chat.bot?.name?.takeIf { it.isNotBlank() } ?: chat.title ?: "Bot"
+        isGroup -> chat.title ?: "Group Chat"
+        else -> otherUser?.username ?: chat.title ?: "User Profile"
+    }
     val myRole = chat.participants.firstOrNull { it.user?.id == currentUserId }?.role?.lowercase()
     val isAdminOrOwner = myRole == "owner" || myRole == "admin"
 
@@ -951,15 +1071,21 @@ fun ChatInfoModalBottomSheet(
         ) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 AvatarView(
-                    avatarUrl = if (isGroup) chat.avatar else otherUser?.avatar,
+                    avatarUrl = when {
+                        isBot -> chat.bot?.avatar ?: chat.avatar
+                        isGroup -> chat.avatar
+                        else -> otherUser?.avatar
+                    },
                     displayName = chatTitle,
                     size = 80.dp,
-                    isOnline = if (!isGroup) otherUser?.isOnline else null
+                    isOnline = if (!isGroup && !isBot) otherUser?.isOnline else null
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(chatTitle, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, color = TextPrimary))
                 if (isGroup) {
                     Text("Group • ${chat.participants.size} participants", color = accent, fontSize = 14.sp)
+                } else if (isBot) {
+                    Text(strings.botLabel, color = EmeraldSuccess, fontSize = 14.sp)
                 } else if (otherUser != null) {
                     Text(
                         text = if (otherUser.isOnline == true) "online" else MediaUrlUtils.formatLastSeen(otherUser.lastOnline),
@@ -1016,7 +1142,33 @@ fun ChatInfoModalBottomSheet(
 
             Spacer(Modifier.height(16.dp))
 
-            if (!isGroup && otherUser != null) {
+            if (isBot) {
+                val botDescription = chat.bot?.description?.takeIf { it.isNotBlank() }
+                if (botDescription != null) {
+                    Text(botDescription, color = TextPrimary, fontSize = 14.sp,
+                        modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp), strength = 0.7f).padding(14.dp))
+                    Spacer(Modifier.height(16.dp))
+                }
+                if (!chat.bot?.webAppUrl.isNullOrBlank()) {
+                    CyberButton(
+                        text = strings.openBotWebApp,
+                        onClick = onOpenBotWebApp,
+                        isSecondary = true,
+                        icon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = accent) },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "open_bot_webapp_button"
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+                CyberButton(
+                    text = strings.stopBotAction,
+                    onClick = onStopBot,
+                    isSecondary = true,
+                    icon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, null, tint = CrimsonError) },
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "stop_bot_button"
+                )
+            } else if (!isGroup && otherUser != null) {
                 Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp), strength = 0.7f).padding(16.dp)) {
                     var any = false
                     if (!otherUser.info.isNullOrBlank()) {
@@ -1042,10 +1194,19 @@ fun ChatInfoModalBottomSheet(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Participants (${chat.participants.size})", color = TextSecondary, fontWeight = FontWeight.Bold)
                     if (isAdminOrOwner) {
-                        TextButton(onClick = onAddMembersClick) {
-                            Icon(Icons.Default.PersonAdd, null, tint = accent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (botAccess) {
+                                TextButton(onClick = onAddBotClick) {
+                                    Icon(Icons.Default.SmartToy, null, tint = EmeraldSuccess, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(strings.addBotAction, color = EmeraldSuccess, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            TextButton(onClick = onAddMembersClick) {
+                                Icon(Icons.Default.PersonAdd, null, tint = accent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -1087,6 +1248,35 @@ fun ChatInfoModalBottomSheet(
                             if (isAdminOrOwner && pUser.id != currentUserId && !isOwner) {
                                 IconButton(onClick = { onRemoveParticipant(pUser.id) }, modifier = Modifier.size(32.dp)) {
                                     Icon(Icons.Default.PersonRemove, "Remove member", tint = CrimsonError, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val groupBots = chat.bots.orEmpty()
+                if (botAccess && groupBots.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
+                    Text(strings.groupBotsTitle, color = TextSecondary, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        groupBots.forEach { bot ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp), strength = 0.6f, baseAlpha = 0.35f).padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AvatarView(bot.avatar, bot.name, size = 40.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(bot.name, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                    if (!bot.description.isNullOrBlank()) {
+                                        Text(bot.description, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                if (isAdminOrOwner) {
+                                    IconButton(onClick = { onRemoveBot(bot.id) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.Close, strings.removeBotFromGroup, tint = CrimsonError, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }
@@ -1250,10 +1440,11 @@ fun MessageBubble(
                 .testTag("message_bubble_${message.id}")
         ) {
             Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
-                if (showSender && message.sender != null) {
+                val authorName = message.senderName
+                if (showSender && authorName != null) {
                     Text(
-                        text = message.sender.username,
-                        color = senderColor(message.sender.username),
+                        text = authorName,
+                        color = senderColor(authorName),
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(bottom = 2.dp)
@@ -1273,7 +1464,7 @@ fun MessageBubble(
                         Box(Modifier.width(3.dp).height(30.dp).background(contentTint, CircleShape))
                         Spacer(Modifier.width(8.dp))
                         Column {
-                            Text(replyMessage.sender?.username ?: "Message", color = contentTint, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                            Text(replyMessage.senderName ?: "Message", color = contentTint, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                             Text(messagePreview(replyMessage), color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -1391,7 +1582,7 @@ fun MessageBubble(
                     Text(time, color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp)
                     if (isOwn) {
                         Spacer(Modifier.width(4.dp))
-                        val isRead = message.readBy.any { it != message.sender?.id }
+                        val isRead = message.isReadByOthers
                         Icon(
                             imageVector = if (isRead) Icons.Default.DoneAll else Icons.Default.Check,
                             contentDescription = if (isRead) "Read" else "Sent",

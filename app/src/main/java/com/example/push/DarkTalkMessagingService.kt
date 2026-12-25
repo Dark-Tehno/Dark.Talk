@@ -5,6 +5,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.example.DarkTalkApplication
 import com.example.call.CallPeer
 import com.example.data.model.Message
+import com.example.data.model.senderName
 import com.example.util.isEnglishLanguage
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -54,7 +55,8 @@ class DarkTalkMessagingService : FirebaseMessagingService() {
         if (message?.isDeleted == true) return // удалили, пока шёл пуш
         if (appInForeground()) return // пока грузили, пользователь открыл приложение
 
-        val sender = message?.sender?.username ?: data["sender_name"].orEmpty()
+        // у сообщений ботов sender == null, автор лежит в sender_bot
+        val sender = message?.senderName ?: data["sender_name"].orEmpty()
         val title = if (isGroup) data["chat_title"].orEmpty().ifBlank { sender } else sender
         MessageNotifications.show(
             context = app,

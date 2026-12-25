@@ -322,7 +322,11 @@ class DarkTalkWebSocketManager(
                     val cId = raw.chatId
                     val mId = raw.messageId
                     val uId = raw.userId
-                    if (cId != null && mId != null && uId != null && !isDuplicate("r:$cId:$mId:$uId")) {
+                    val bId = raw.botId?.takeIf { it > 0L }
+                    if (cId != null && mId != null && bId != null) {
+                        // прочитал бот (как и на десктопе, проверяем bot_id раньше user_id)
+                        if (!isDuplicate("rb:$cId:$mId:$bId")) WsEvent.BotMessageRead(cId, mId, bId, raw.readAt) else null
+                    } else if (cId != null && mId != null && uId != null && !isDuplicate("r:$cId:$mId:$uId")) {
                         WsEvent.MessageRead(cId, mId, uId, raw.readAt)
                     } else null
                 }

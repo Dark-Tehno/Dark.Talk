@@ -10,6 +10,8 @@ sealed class WsEvent {
     data class MessageUpdated(val chatId: Long, val message: Message) : WsEvent()
     data class MessageDeleted(val chatId: Long, val messageId: Long) : WsEvent()
     data class MessageRead(val chatId: Long, val messageId: Long, val userId: Long, val readAt: String?) : WsEvent()
+    /** Бот прочитал сообщение: `message_read` с `bot_id` (поле user_id в этом случае не используется). */
+    data class BotMessageRead(val chatId: Long, val messageId: Long, val botId: Long, val readAt: String?) : WsEvent()
     data class Typing(val chatId: Long, val userId: Long, val isTyping: Boolean) : WsEvent()
     data class Error(val code: String, val message: String?) : WsEvent()
 
@@ -30,6 +32,7 @@ data class WsRawEvent(
     @Json(name = "chat_id") val chatId: Long? = null,
     @Json(name = "chat") val chat: Chat? = null,
     @Json(name = "user_id") val userId: Long? = null,
+    @Json(name = "bot_id") val botId: Long? = null,
     @Json(name = "message_id") val messageId: Long? = null,
     @Json(name = "message") val message: Message? = null,
     @Json(name = "client_message_id") val clientMessageId: String? = null,

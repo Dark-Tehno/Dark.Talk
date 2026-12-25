@@ -48,7 +48,7 @@ object PushMessageLoader {
         val cachedAvatarJob = cachedUrl?.let { url -> async { loadAvatar(app, url, AVATAR_TIMEOUT_MS) } }
 
         val message = messageJob.await()
-        val freshUrl = message?.sender?.avatar?.takeIf { it.isNotBlank() }
+        val freshUrl = (message?.sender?.avatar ?: message?.senderBot?.avatar)?.takeIf { it.isNotBlank() }
 
         val avatar = if (freshUrl != null && freshUrl != cachedUrl) {
             // Сервер говорит, что аватарка сменилась: берём новую.

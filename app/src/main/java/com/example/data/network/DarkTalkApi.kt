@@ -69,6 +69,10 @@ interface DarkTalkApi {
     @GET("account/api/users/search/")
     suspend fun searchUsers(@Query("username") username: String): Response<UserSearchResponse>
 
+    // Статус «в сети»: клиент дёргает раз в 3 минуты, пока приложение на экране
+    @POST("account/api/set-online/")
+    suspend fun setOnline(): Response<Unit>
+
     @GET("account/api/devices/")
     suspend fun getDevices(): Response<DevicesListResponse>
 
@@ -140,6 +144,32 @@ interface DarkTalkApi {
         @Path("message_id") messageId: Long,
         @Query("emoji") emoji: String
     ): Response<Map<String, Any?>>
+
+    // ---- Боты ----
+    // 200 = у аккаунта есть доступ к ботам (список может быть пустым), 403 = функция скрыта
+    @GET("chat/api/bots/")
+    suspend fun getBots(): Response<Unit>
+
+    @POST("chat/api/bots/{bot_id}/start/")
+    suspend fun startBot(@Path("bot_id") botId: String): Response<StartBotResponse>
+
+    @POST("chat/api/bots/{bot_id}/stop/")
+    suspend fun stopBot(@Path("bot_id") botId: String): Response<StopBotResponse>
+
+    @POST("chat/api/bots/{bot_pk}/webapp/launch/")
+    suspend fun getBotWebAppLaunch(@Path("bot_pk") botPk: Long): Response<WebAppLaunchResponse>
+
+    @POST("chat/api/chats/{chat_id}/bots/")
+    suspend fun addBotToGroup(
+        @Path("chat_id") chatId: Long,
+        @Body request: AddBotToGroupRequest
+    ): Response<Unit>
+
+    @DELETE("chat/api/chats/{chat_id}/bots/{bot_pk}/")
+    suspend fun removeBotFromGroup(
+        @Path("chat_id") chatId: Long,
+        @Path("bot_pk") botPk: Long
+    ): Response<Unit>
 
     @POST("chat/api/chats/{chat_id}/participants/")
     suspend fun addParticipants(

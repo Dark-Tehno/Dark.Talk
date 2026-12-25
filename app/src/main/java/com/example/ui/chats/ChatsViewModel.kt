@@ -2,6 +2,7 @@ package com.example.ui.chats
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.Bot
 import com.example.data.model.Chat
 import com.example.data.model.User
 import com.example.data.model.WsEvent
@@ -30,7 +31,12 @@ data class ChatsUiState(
     val isDirectDialogOpen: Boolean = false,
     val isGroupDialogOpen: Boolean = false,
     val userSearchResults: List<User> = emptyList(),
+    /** Боты из того же поиска (показываются только в диалоге нового личного чата). */
+    val userSearchBots: List<Bot> = emptyList(),
     val isSearchingUsers: Boolean = false,
+    /** У аккаунта есть доступ к ботам: иначе бот-чаты и кнопки ботов скрыты. */
+    val botAccess: Boolean = false,
+    val isBotDialogOpen: Boolean = false,
     val selectedGroupMembers: List<User> = emptyList(),
     val wsState: WsConnectionState = WsConnectionState.DISCONNECTED,
     val errorMessage: String? = null,
@@ -40,7 +46,7 @@ data class ChatsUiState(
 
 class ChatsViewModel(private val repository: DarkTalkRepository) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ChatsUiState())
+    private val _uiState = MutableStateFlow(ChatsUiState(botAccess = repository.botAccess.value))
     val uiState: StateFlow<ChatsUiState> = _uiState.asStateFlow()
 
     private val myId: Long get() = repository.preferencesManager.userId
@@ -59,6 +65,22 @@ class ChatsViewModel(private val repository: DarkTalkRepository) : ViewModel() {
                 if (!networkLoaded && cached.isNotEmpty()) {
                     _uiState.update { it.copy(chats = cached.sortedByActivity()) }
                 }
+            }
+        }
+
+        viewModelScope.launch {
+            var previous = repository.botAccess.value
+            repository.botAccess.collect { allowed ->
+                _uiState.update { st ->
+                    st.copy(
+                        botAccess = allowed,
+                        chats = if (allowed) st.chats else st.chats.filter { it.chatType != "bot" },
+                        userSearchBots = if (allowed) st.userSearchBots else emptyList(),
+                        isBotDialogOpen = st.isBotDialogOpen && allowed
+                    )
+                }
+                if (allowed && !previous) loadChats(isBackground = true)
+                previous = allowed
             }
         }
 
@@ -113,6 +135,7 @@ class ChatsViewModel(private val repository: DarkTalkRepository) : ViewModel() {
     private fun handleWsEvent(event: WsEvent) {
         when (event) {
             is WsEvent.ChatCreated -> {
+                if (event.chat.chatType == "bot" && !_uiState.value.botAccess) return
                 val list = _uiState.value.chats.toMutableList()
                 val index = list.indexOfFirst { it.id == event.chatId }
                 if (index != -1) list[index] = event.chat else list.add(0, event.chat)
@@ -167,17 +190,21 @@ class ChatsViewModel(private val repository: DarkTalkRepository) : ViewModel() {
     fun searchUsers(query: String) {
         searchJob?.cancel()
         if (query.isBlank()) {
-            _uiState.update { it.copy(userSearchResults = emptyList(), isSearchingUsers = false) }
+            _uiState.update { it.copy(userSearchResults = emptyList(), userSearchBots = emptyList(), isSearchingUsers = false) }
             return
         }
         searchJob = viewModelScope.launch {
             delay(300)
             _uiState.update { it.copy(isSearchingUsers = true) }
-            when (val res = repository.searchUsers(query)) {
+            when (val res = repository.searchUsersAndBots(query)) {
                 is Resource.Success -> _uiState.update {
-                    it.copy(userSearchResults = res.data.filter { u -> u.id != myId }, isSearchingUsers = false)
+                    it.copy(
+                        userSearchResults = res.data.users.filter { u -> u.id != myId },
+                        userSearchBots = res.data.bots,
+                        isSearchingUsers = false
+                    )
                 }
-                else -> _uiState.update { it.copy(userSearchResults = emptyList(), isSearchingUsers = false) }
+                else -> _uiState.update { it.copy(userSearchResults = emptyList(), userSearchBots = emptyList(), isSearchingUsers = false) }
             }
         }
     }
@@ -199,12 +226,12 @@ class ChatsViewModel(private val repository: DarkTalkRepository) : ViewModel() {
     }
 
     fun openDirectDialog() {
-        _uiState.update { it.copy(isDirectDialogOpen = true, userSearchResults = emptyList(), errorMessage = null) }
+        _uiState.update { it.copy(isDirectDialogOpen = true, userSearchResults = emptyList(), userSearchBots = emptyList(), errorMessage = null) }
     }
 
     fun closeDirectDialog() {
         searchJob?.cancel()
-        _uiState.update { it.copy(isDirectDialogOpen = false, userSearchResults = emptyList(), errorMessage = null) }
+        _uiState.update { it.copy(isDirectDialogOpen = false, userSearchResults = emptyList(), userSearchBots = emptyList(), errorMessage = null) }
     }
 
     fun openGroupDialog() {
@@ -217,6 +244,54 @@ class ChatsViewModel(private val repository: DarkTalkRepository) : ViewModel() {
         searchJob?.cancel()
         _uiState.update {
             it.copy(isGroupDialogOpen = false, userSearchResults = emptyList(), selectedGroupMembers = emptyList(), errorMessage = null)
+        }
+    }
+
+    fun openBotDialog() {
+        if (!_uiState.value.botAccess) return
+        _uiState.update { it.copy(isBotDialogOpen = true, errorMessage = null) }
+    }
+
+    fun closeBotDialog() {
+        _uiState.update { it.copy(isBotDialogOpen = false, errorMessage = null) }
+    }
+
+    /** Запуск бота по bot_id: сервер сам создаёт чат и сообщение /start, чат открываем сразу по ответу. */
+    fun startBot(botId: String) {
+        val id = botId.trim()
+        if (id.isEmpty() || !_uiState.value.botAccess) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            when (val result = repository.startBot(id)) {
+                is Resource.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            isBotDialogOpen = false,
+                            isDirectDialogOpen = false,
+                            userSearchResults = emptyList(),
+                            userSearchBots = emptyList(),
+                            createdChatId = result.data.chatId,
+                            createdChatTitle = result.data.bot?.name?.takeIf { n -> n.isNotBlank() } ?: id
+                        )
+                    }
+                    loadChats(isBackground = true)
+                }
+                is Resource.Error -> _uiState.update { it.copy(isLoading = false, errorMessage = result.message) }
+                is Resource.Loading -> {}
+            }
+        }
+    }
+
+    /** Остановить бота: чат с ним исчезает из списка (и из локальной базы). */
+    fun stopBot(chat: Chat) {
+        val botId = chat.bot?.botId?.takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch {
+            when (val result = repository.stopBot(botId, chat.id)) {
+                is Resource.Success -> _uiState.update { st -> st.copy(chats = st.chats.filter { it.id != chat.id }) }
+                is Resource.Error -> _uiState.update { it.copy(errorMessage = result.message) }
+                is Resource.Loading -> {}
+            }
         }
     }
 

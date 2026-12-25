@@ -121,6 +121,27 @@ data class LoginHistoryResponse(
     @Json(name = "login_history") val loginHistory: List<LoginHistoryItem> = emptyList()
 )
 
+/** Публичная карточка бота (chat.bot, message.sender_bot, элементы users/search `bots`). */
+@JsonClass(generateAdapter = true)
+data class Bot(
+    /** Внутренний id бота: используется в /bots/{pk}/webapp/launch/, /chats/{id}/bots/{pk}/ и в bot_read_by. */
+    @Json(name = "id") val id: Long,
+    /** Публичный идентификатор вида `helperbot`: по нему бота запускают и добавляют в группы. */
+    @Json(name = "bot_id") val botId: String,
+    @Json(name = "name") val name: String,
+    @Json(name = "type") val type: String? = null,
+    @Json(name = "description") val description: String? = null,
+    @Json(name = "avatar") val avatar: String? = null,
+    @Json(name = "web_app_url") val webAppUrl: String? = null
+)
+
+/** Бот прочитал сообщение (message.bot_read_by). */
+@JsonClass(generateAdapter = true)
+data class BotMessageRead(
+    @Json(name = "bot_id") val botId: Long,
+    @Json(name = "read_at") val readAt: String? = null
+)
+
 @JsonClass(generateAdapter = true)
 data class ChatParticipant(
     @Json(name = "id") val id: Long? = null,
@@ -133,10 +154,14 @@ data class ChatParticipant(
 @JsonClass(generateAdapter = true)
 data class Chat(
     @Json(name = "id") val id: Long,
-    @Json(name = "chat_type") val chatType: String, // "direct" or "group"
+    @Json(name = "chat_type") val chatType: String, // "direct", "group" or "bot"
     @Json(name = "title") val title: String? = null,
     @Json(name = "description") val description: String? = null,
     @Json(name = "avatar") val avatar: String? = null,
+    /** Только для chat_type == "bot": карточка бота (собеседник — сам бот, а не участник). */
+    @Json(name = "bot") val bot: Bot? = null,
+    /** Только для групп: боты, добавленные в группу. */
+    @Json(name = "bots") val bots: List<Bot>? = null,
     @Json(name = "created_by") val createdBy: User? = null,
     @Json(name = "created_at") val createdAt: String? = null,
     @Json(name = "updated_at") val updatedAt: String? = null,
@@ -184,6 +209,8 @@ data class Message(
     @Json(name = "id") val id: Long,
     @Json(name = "chat_id") val chatId: Long,
     @Json(name = "sender") val sender: User? = null,
+    /** Автор-бот: у сообщений ботов `sender == null`, а карточка бота лежит здесь. */
+    @Json(name = "sender_bot") val senderBot: Bot? = null,
     @Json(name = "reply_to") val replyTo: Long? = null,
     /** Сообщение, на которое отвечали, удалено (replyTo при этом null). */
     @Json(name = "reply_deleted") val replyDeleted: Boolean = false,
@@ -199,8 +226,18 @@ data class Message(
     @Json(name = "updated_at") val updatedAt: String? = null,
     @Json(name = "reactions") val reactions: List<MessageReaction> = emptyList(),
     @Json(name = "read_by") val readBy: List<Long> = emptyList(),
+    /** Боты, прочитавшие сообщение (в группах и бот-чатах). */
+    @Json(name = "bot_read_by") val botReadBy: List<BotMessageRead>? = null,
     @Json(name = "client_message_id") val clientMessageId: String? = null
 )
+
+/** Имя автора сообщения: пользователь или бот. */
+val Message.senderName: String?
+    get() = senderBot?.name?.takeIf { it.isNotBlank() } ?: sender?.username?.takeIf { it.isNotBlank() }
+
+/** Сообщение прочитал кто-то, кроме автора: человек или бот. */
+val Message.isReadByOthers: Boolean
+    get() = readBy.any { it != sender?.id } || !botReadBy.isNullOrEmpty()
 
 @JsonClass(generateAdapter = true)
 data class MessagesPageResponse(
@@ -251,7 +288,36 @@ data class ReactionResponse(
 @JsonClass(generateAdapter = true)
 data class UserSearchResponse(
     @Json(name = "status") val status: String? = null,
-    @Json(name = "users") val users: List<User> = emptyList()
+    @Json(name = "users") val users: List<User> = emptyList(),
+    /** Доступные боты (приходят только если у аккаунта включён доступ к ботам). */
+    @Json(name = "bots") val bots: List<Bot>? = null
+)
+
+/** POST chat/api/bots/{bot_id}/start/ */
+@JsonClass(generateAdapter = true)
+data class StartBotResponse(
+    @Json(name = "status") val status: String? = null,
+    @Json(name = "chat_id") val chatId: Long,
+    @Json(name = "bot") val bot: Bot? = null
+)
+
+/** POST chat/api/bots/{bot_id}/stop/ */
+@JsonClass(generateAdapter = true)
+data class StopBotResponse(
+    @Json(name = "status") val status: String? = null,
+    @Json(name = "chat_id") val chatId: Long? = null
+)
+
+/** POST chat/api/bots/{bot_pk}/webapp/launch/ : одноразовый URL, открывать целиком (вместе с #fragment). */
+@JsonClass(generateAdapter = true)
+data class WebAppLaunchResponse(
+    @Json(name = "launch_url") val launchUrl: String
+)
+
+/** POST chat/api/chats/{chat_id}/bots/ */
+@JsonClass(generateAdapter = true)
+data class AddBotToGroupRequest(
+    @Json(name = "bot_id") val botId: String
 )
 
 @JsonClass(generateAdapter = true)

@@ -1,0 +1,44 @@
+diff --git a/app/src/main/java/com/example/ui/chat/ChatRoomScreen.kt b/app/src/main/java/com/example/ui/chat/ChatRoomScreen.kt
+index bb007b4..0f7e746 100644
+--- a/app/src/main/java/com/example/ui/chat/ChatRoomScreen.kt
++++ b/app/src/main/java/com/example/ui/chat/ChatRoomScreen.kt
+@@ -162,17 +162,22 @@ fun ChatRoomScreen(
+     val callState by callManager.state.collectAsState()
+     val requestCallPermissions = rememberCallPermissionRequester()
+     val enStrings = LocalAppStrings.current === com.example.util.EnTranslations
++    // Бот в сигналинге звонков адресуется отрицательным id (-bot.id), чтобы не пересекаться с id пользователей
++    val botPeer = botInfo?.let { CallPeer(-it.id, it.name, it.avatar) }
+     fun startCall(video: Boolean) {
+-        val peer = otherUser ?: return
+-        requestCallPermissions(video) {
+-            callManager.startCall(viewModel.chatId, CallPeer(peer.id, peer.username, peer.avatar), video)
++        val peer = if (isBot) botPeer else otherUser?.let { CallPeer(it.id, it.username, it.avatar) }
++        if (peer == null) return
++        requestCallPermissions(video && !isBot) {
++            callManager.startCall(viewModel.chatId, peer, video && !isBot)
+         }
+     }
+ 
+     // ---- групповые звонки (mesh, до 6 человек) ----
+     val groupCalls by callManager.groupCalls.collectAsState()
+     val groupCall = groupCalls[viewModel.chatId]
+-    val chatPeers = chat?.participants?.mapNotNull { it.user }?.map { CallPeer(it.id, it.username, it.avatar) }.orEmpty()
++    // Боты группы тоже участвуют в звонках: показываем их по имени (id отрицательный)
++    val chatPeers = chat?.participants?.mapNotNull { it.user }?.map { CallPeer(it.id, it.username, it.avatar) }.orEmpty() +
++        chat?.bots.orEmpty().map { CallPeer(-it.id, it.name, it.avatar) }
+     LaunchedEffect(viewModel.chatId, isGroup) {
+         if (isGroup) callManager.refreshGroupCall(viewModel.chatId)
+     }
+@@ -441,6 +446,12 @@ fun ChatRoomScreen(
+                             Icon(Icons.Default.Videocam, contentDescription = "Video call", tint = accent)
+                         }
+                     }
++                    if (isBot && botPeer != null) {
++                        // боты принимают только аудиозвонки
++                        IconButton(onClick = { startCall(false) }, enabled = callState.phase == CallPhase.IDLE) {
++                            Icon(Icons.Default.Call, contentDescription = "Voice call", tint = accent)
++                        }
++                    }
+                     if (canModerate) {
+                         IconButton(onClick = { isAddParticipantOpen = true }) {
+                             Icon(Icons.Default.PersonAdd, contentDescription = "Add Participants", tint = accent)
